@@ -46,9 +46,7 @@
       let nextTextAt = 0;
 
       const videos = new VideoSource({
-        defaults: [
-          "https://archive.org/details/0792_Horsepower_M00251_03_31_16_00",
-        ],
+        defaults: Array.from({ length: 10 }, (_, i) => `media/video_${i + 1}.mp4`),
         storageKey: "datamosh-urls",
         size: () => [windowWidth, windowHeight],
         onChange: (v) => {

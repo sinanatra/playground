@@ -1,11 +1,6 @@
-// Video playlist for the sketches: local files, archive.org pages/ids or urls.
-// archive.org videos go through its /cors/ endpoint so pixels stay readable.
+// Video playlist for the sketches: local files or video urls.
 
 class VideoSource {
-  static resolved = new Map();
-
-  static MAX_BLOB_BYTES = 200 * 1024 * 1024;
-
   constructor({
     defaults = [],
     storageKey = `${location.pathname}:video-urls`,
@@ -29,46 +24,6 @@ class VideoSource {
     if (ui) VideoSource.onDomReady(() => this.mountUI());
   }
 
-  static archiveItem(entry) {
-    const m = entry.match(/archive\.org\/(?:details|embed)\/([^/?#]+)(?:\/([^?#]+))?/);
-    if (m) {
-      const decode = (s) => decodeURIComponent(s.replace(/\+/g, " "));
-      return { id: decode(m[1]), file: m[2] ? decode(m[2]) : null };
-    }
-    if (/^[\w.-]+$/.test(entry) && !/\.(mp4|webm|ogv|mov|m4v)$/i.test(entry))
-      return { id: entry, file: null };
-    return null;
-  }
-
-  static corsUrl(url) {
-    const m = url.match(
-      /^https?:\/\/(?:[\w-]+\.)*archive\.org\/(?:download\/|\d+\/items\/)(.+)$/
-    );
-    return m ? `https://archive.org/cors/${m[1]}` : url;
-  }
-
-  static async resolve(entry) {
-    const item = VideoSource.archiveItem(entry);
-    if (!item) return VideoSource.corsUrl(entry);
-    if (VideoSource.resolved.has(entry)) return VideoSource.resolved.get(entry);
-    const { id, file } = item;
-    const res = await fetch(`https://archive.org/metadata/${id}`);
-    const meta = await res.json();
-    const videos = (meta.files || [])
-      .map((f) => f.name)
-      .filter((n) => /\.(mp4|webm|ogv|m4v)$/i.test(n));
-    const pick =
-      (file && videos.find((n) => n === file)) ||
-      videos.find((n) => /_512kb\.mp4$/i.test(n)) ||
-      videos.find((n) => /\.mp4$/i.test(n)) ||
-      videos[0];
-    if (!pick) throw new Error(`no video in archive.org item ${id}`);
-    const path = pick.split("/").map(encodeURIComponent).join("/");
-    const url = `https://archive.org/cors/${encodeURIComponent(id)}/${path}`;
-    VideoSource.resolved.set(entry, url);
-    return url;
-  }
-
   async load() {
     const token = ++this.token;
     this.cancelPending();
@@ -80,12 +35,7 @@ class VideoSource {
     };
     this.setLoading(true);
     try {
-      let src = await VideoSource.resolve(entry);
-      stale();
-      if (this.randomStart && src.startsWith("https://archive.org/cors/"))
-        src = await this.download(src, pending);
-      stale();
-      pending.el = VideoSource.createElement(src);
+      pending.el = VideoSource.createElement(entry);
       await this.whenReady(pending.el, pending.ctrl.signal);
       stale();
     } catch (e) {
@@ -95,9 +45,8 @@ class VideoSource {
       return this.skip();
     }
     this.pending = null;
-    this.retried = false;
     this.failed = 0;
-    this.swap(pending.el, pending.blobUrl);
+    this.swap(pending.el);
   }
 
   static createElement(src) {
@@ -134,30 +83,7 @@ class VideoSource {
     });
   }
 
-  async download(src, pending) {
-    const res = await fetch(src, { signal: pending.ctrl.signal });
-    if (!res.ok) throw new Error(`${res.status} ${src}`);
-    const size = Number(res.headers.get("content-length"));
-    if (!size || size > VideoSource.MAX_BLOB_BYTES) {
-      res.body.cancel();
-      return src;
-    }
-    const reader = res.body.getReader();
-    const chunks = [];
-    let received = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      received += value.length;
-      this.setLoading(true, received / size);
-    }
-    const type = (res.headers.get("content-type") || "video/mp4").split(";")[0];
-    pending.blobUrl = URL.createObjectURL(new Blob(chunks, { type }));
-    return pending.blobUrl;
-  }
-
-  swap(el, blobUrl) {
+  swap(el) {
     el.onloadedmetadata = el.onloadeddata = el.onseeked = el.onerror = null;
     const vid = new p5.MediaElement(el, _renderer._pInst);
     vid.width = el.videoWidth;
@@ -167,11 +93,8 @@ class VideoSource {
     vid.hide();
 
     const old = this.vid;
-    const oldBlobUrl = this.blobUrl;
     this.vid = vid;
-    this.blobUrl = blobUrl;
     if (old) old.remove();
-    if (oldBlobUrl) URL.revokeObjectURL(oldBlobUrl);
 
     this.setLoading(false);
     el.play().catch(() => {});
@@ -191,7 +114,6 @@ class VideoSource {
       p.el.load();
       p.el.remove();
     }
-    if (p.blobUrl) URL.revokeObjectURL(p.blobUrl);
   }
 
   isCurrent(vid) {
@@ -200,23 +122,17 @@ class VideoSource {
 
   next() {
     if (!this.urls.length) return;
-    this.retried = false;
     this.index = (this.index + 1) % this.urls.length;
     this.load();
   }
 
   skip() {
-    // archive.org sometimes fails transiently: retry once
-    if (!this.retried) {
-      this.retried = true;
-      return this.load();
-    }
     this.failed++;
     if (this.failed < this.urls.length) this.next();
     else this.setLoading(false);
   }
 
-  setLoading(on, progress) {
+  setLoading(on) {
     if (!this.loadingEl) {
       VideoSource.injectStyles();
       this.loadingEl = document.createElement("div");
@@ -224,16 +140,12 @@ class VideoSource {
       document.body.appendChild(this.loadingEl);
     }
     this.loadingEl.classList.toggle("on", on);
-    this.loadingEl.textContent =
-      progress === undefined
-        ? "loading"
-        : `loading ${Math.floor(progress * 100)}%`;
+    this.loadingEl.textContent = "loading";
   }
 
   play(url) {
     this.add(url);
     this.index = this.urls.indexOf(url);
-    this.retried = false;
     this.load();
   }
 
@@ -250,7 +162,6 @@ class VideoSource {
     this.urls = VideoSource.shuffle([...urls]);
     this.index = 0;
     this.failed = 0;
-    this.retried = false;
     this.load();
   }
 
@@ -293,7 +204,7 @@ class VideoSource {
     box.innerHTML = `
       <div class="vs-row">
         <input type="text" class="vs-input"
-          placeholder="archive.org/details/… or video url" />
+          placeholder="video url" />
         <button class="vs-play" title="Play now">Play</button>
         <button class="vs-add" title="Add to playlist">Add</button>
         <button class="vs-next">Next</button>
